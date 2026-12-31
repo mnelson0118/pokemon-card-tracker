@@ -2650,303 +2650,89 @@ function saveLocal(key, val) {
 }
 
 // ============================================================================
-// POKEMONTCG.IO MARKET PRICE SYNC
-// Fetches real-time market prices for collected cards using the free API.
-// Runs automatically after Firebase sync — no API key required.
+// MARKET PRICES — exact card, by TCGPlayer product ID
+// A nightly GitHub Action (scripts/fetch_prices.py) saves the day's TCGPlayer
+// market prices, English and Japanese, to the "prices" branch. Every card link
+// contains its product ID, so each card gets its own price, never a namesake's.
 // ============================================================================
+const PRICE_FEED_URL = "https://raw.githubusercontent.com/mnelson0118/pokemon-card-tracker/prices/prices.json";
+// When a card is sold in several printings and none was chosen, use the plainest one
+const PRINTING_ORDER = ["Normal", "Holofoil", "Unlimited", "Unlimited Holofoil", "Reverse Holofoil", "1st Edition", "1st Edition Holofoil"];
+let _priceFeed = null; // { productId: { printing: price } } — loaded once per visit
 
-// Map your set names (from SET_NAME_LOOKUP) → pokemontcg.io set IDs
-// pokemontcg.io set IDs: https://api.pokemontcg.io/v2/sets
-const PTCG_SET_ID_MAP = {
-  // Base era
-  "Base Set":              "base1",
-  "Base Set Shadowless":   "base1",
-  "Base Set 2":            "base2",
-  "Jungle":                "base3",
-  "Fossil":                "base4",
-  "Team Rocket":           "base5",
-  "Gym Heroes":            "gym1",
-  "Gym Challenge":         "gym2",
-  "Neo Genesis":           "neo1",
-  "Neo Discovery":         "neo2",
-  "Neo Revelation":        "neo3",
-  "Neo Destiny":           "neo4",
-  "Legendary Collection":  "base6",
-  "Expedition Base Set":   "ecard1",
-  "Aquapolis":             "ecard2",
-  "Skyridge":              "ecard3",
-  // EX era — SET_NAME_LOOKUP uses short names without "EX" prefix
-  "Ruby & Sapphire":       "ex1",
-  "Sandstorm":             "ex2",
-  "EX Sandstorm":          "ex2",
-  "Dragon":                "ex3",
-  "EX Dragon":             "ex3",
-  "FireRed & LeafGreen":   "ex5",
-  "EX FireRed & LeafGreen":"ex5",
-  "Team Rocket Returns":   "ex7",
-  "EX Team Rocket Returns":"ex7",
-  "Deoxys":                "ex8",
-  "EX Deoxys":             "ex8",
-  "Emerald":               "ex9",
-  "EX Emerald":            "ex9",
-  "Unseen Forces":         "ex10",
-  "EX Unseen Forces":      "ex10",
-  "Delta Species":         "ex11",
-  "EX Delta Species":      "ex11",
-  "Legend Maker":          "ex12",
-  "EX Legend Maker":       "ex12",
-  "Holon Phantoms":        "ex13",
-  "EX Holon Phantoms":     "ex13",
-  "Crystal Guardians":     "ex14",
-  "EX Crystal Guardians":  "ex14",
-  "Dragon Frontiers":      "ex15",
-  "EX Dragon Frontiers":   "ex15",
-  "Power Keepers":         "ex16",
-  "EX Power Keepers":      "ex16",
-  // Diamond & Pearl era
-  "Diamond & Pearl":       "dp1",
-  "Mysterious Treasures":  "dp2",
-  "Secret Wonders":        "dp3",
-  "Majestic Dawn":         "dp4",
-  "Stormfront":            "dp5",
-  "Platinum":              "pl1",
-  "Rising Rivals":         "pl2",
-  "Supreme Victors":       "pl3",
-  "Arceus":                "pl4",
-  "HeartGold SoulSilver":  "hgss1",
-  "HS Unleashed":          "hgss2",
-  "HS Undaunted":          "hgss3",
-  "HS Triumphant":         "hgss4",
-  "Call of Legends":       "col1",
-  // Black & White era
-  "Black & White":         "bw1",
-  "Emerging Powers":       "bw2",
-  "Noble Victories":       "bw3",
-  "Next Destinies":        "bw4",
-  "Dark Explorers":        "bw5",
-  "Dragons Exalted":       "bw6",
-  "Boundaries Crossed":    "bw7",
-  "Plasma Storm":          "bw8",
-  "Plasma Freeze":         "bw9",  // note: bw9 in ptcgio
-  "Plasma Blast":          "bw10",
-  "Legendary Treasures":   "bw11",
-  // XY era
-  "XY Base Set":           "xy1",
-  "XY Flashfire":          "xy2",
-  "Furious Fists":         "xy3",
-  "Phantom Forces":        "xy4",
-  "Primal Clash":          "xy5",
-  "Roaring Skies":         "xy6",
-  "Ancient Origins":       "xy7",
-  "BREAKthrough":          "xy8",
-  "BREAKpoint":            "xy9",
-  "Generations":           "g1",
-  "Fates Collide":         "xy10",
-  "Steam Siege":           "xy11",
-  "XY Evolutions":         "xy12",
-  "Evolutions":            "xy12",
-  // Sun & Moon era
-  "SM Base Set":           "sm1",
-  "Guardians Rising":      "sm2",
-  "Burning Shadows":       "sm3",
-  "SM Burning Shadows":    "sm3",
-  "Shining Legends":       "sm35",
-  "Crimson Invasion":      "sm4",
-  "Ultra Prism":           "sm5",
-  "Forbidden Light":       "sm6",
-  "Celestial Storm":       "sm7",
-  "Dragon Majesty":        "sm75",
-  "Lost Thunder":          "sm8",
-  "Team Up":               "sm9",
-  "Unbroken Bonds":        "sm10",
-  "Unified Minds":         "sm11",
-  "SM Hidden Fates":       "sm115",
-  "Hidden Fates":          "sm115",
-  "Cosmic Eclipse":        "sm12",
-  // Sword & Shield era
-  "Sword & Shield Base":   "swsh1",
-  "Rebel Clash":           "swsh2",
-  "Darkness Ablaze":       "swsh3",
-  "Vivid Voltage":         "swsh4",
-  "Battle Styles":         "swsh5",
-  "Chilling Reign":        "swsh6",
-  "Evolving Skies":        "swsh7",
-  "Fusion Strike":         "swsh8",
-  "Brilliant Stars":       "swsh9",
-  "Astral Radiance":       "swsh10",
-  "Lost Origin":           "swsh11",
-  "Silver Tempest":        "swsh12",
-  "Crown Zenith":          "swsh12pt5",
-  "Shining Fates":         "swsh45",
-  "Celebrations":          "cel25",
-  // Scarlet & Violet era
-  "Scarlet & Violet Base": "sv1",
-  "Paldea Evolved":        "sv2",
-  "Obsidian Flames":       "sv3",
-  "Scarlet & Violet 151":  "sv3pt5",
-  "Paradox Rift":          "sv4",
-  "Paldean Fates":         "sv4pt5",
-  "Temporal Forces":       "sv5",
-  "Twilight Masquerade":   "sv6",
-  "Stellar Crown":         "sv7",
-  "Surging Sparks":        "sv8",
-  "Prismatic Evolutions":  "sv8pt5",
-};
-
-const PTCG_API = "https://api.pokemontcg.io/v2/cards";
-const PTCG_API_KEY = "c7e0c2a2-a5f7-4733-b852-fafb7ff9f7ba";
-const PRICE_CACHE_KEY = "pokedex_v2:priceCache";
-const PRICE_CACHE_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
-
-// Fetch market price for a single card from pokemontcg.io
-// Returns market price in USD or null if not found
-// Extract card number from a TCGPlayer URL slug
-// e.g. "pokemon-sv03-obsidian-flames-cleffa-202-197" → "202"
-function parseCardNumber(url) {
-  if (!url) return null;
+async function loadPriceFeed() {
+  if (_priceFeed) return _priceFeed;
   try {
-    const u = new URL(url);
-    const parts = u.pathname.split("/").filter(Boolean);
-    const productIdx = parts.findIndex(p => p === "product");
-    if (productIdx === -1 || productIdx + 2 >= parts.length) return null;
-    const slug = parts[productIdx + 2].split("?")[0];
-    // Pattern: slug ends with {cardNum}-{setTotal} e.g. "cleffa-202-197" or "bulbasaur-045-100"
-    // Capture the full card number (may be 1-3 digits)
-    const matches = slug.match(/-([A-Za-z0-9]+)-\d+(?:-\d+)?$/);
-    if (matches) {
-      const candidate = matches[1];
-      // Must look like a card number: digits, or digits+letters (e.g. "45", "202", "GG70")
-      if (/^[A-Za-z0-9]+$/.test(candidate)) return candidate;
-    }
-    // Fallback: find all number groups, second-to-last is usually card number
-    const nums = slug.match(/\d+/g);
-    return nums && nums.length >= 2 ? nums[nums.length - 2] : null;
-  } catch { return null; }
-}
-
-async function fetchPtcgPrice(name, setName, cardNumber) {
-  const setId = PTCG_SET_ID_MAP[setName];
-
-  // Build the most specific query possible
-  let query;
-  if (setId && cardNumber) {
-    // Most specific: set + card number (guaranteed unique)
-    query = `set.id:${setId} number:${cardNumber}`;
-  } else if (setId) {
-    query = `name:"${name}" set.id:${setId}`;
-  } else {
-    query = `name:"${name}"`;
-  }
-
-  const url = `${PTCG_API}?q=${encodeURIComponent(query)}&select=name,number,set,tcgplayer&pageSize=8`;
-  try {
-    const res = await fetch(url, { headers: { "X-Api-Key": PTCG_API_KEY } });
-    if (!res.ok) return null;
+    const res = await fetch(PRICE_FEED_URL);
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    if (!data.data || data.data.length === 0) return null;
-
-    // If we searched by number, just use the first result
-    // Otherwise pick best name match
-    const card = (setId && cardNumber)
-      ? data.data[0]
-      : (data.data.find(c => c.name.toLowerCase() === name.toLowerCase()) || data.data[0]);
-
-    const prices = card.tcgplayer?.prices;
-    if (!prices) return null;
-
-    // Pick the best available market price across all variants
-    const market =
-      prices.holofoil?.market ||
-      prices["illustrationRare"]?.market ||
-      prices["specialIllustrationRare"]?.market ||
-      prices.normal?.market ||
-      prices.reverseHolofoil?.market ||
-      prices["1stEditionHolofoil"]?.market ||
-      prices["1stEdition"]?.market ||
-      null;
-    return market ? market.toFixed(2) : null;
-  } catch(e) {
-    console.warn("pokemontcg.io fetch failed:", e.message);
-    return null;
+    if (data && data.prices) _priceFeed = data.prices;
+  } catch (e) {
+    console.warn("Price feed unavailable, keeping saved prices:", e.message);
   }
+  return _priceFeed;
 }
 
-// Sync market prices for all collected cards that have a cardLink
-// Runs in the background — updates collection + Firebase when done
-// Uses a local cache (12hr TTL) to avoid hammering the API on every load
-async function fetchPtcgPriceWithTimeout(name, setName, cardNumber, timeoutMs = 8000) {
-  return Promise.race([
-    fetchPtcgPrice(name, setName, cardNumber),
-    new Promise(resolve => setTimeout(() => resolve(null), timeoutMs))
-  ]);
+// TCGPlayer links carry the printings that were filtered for: ...?Printing=Holofoil|Reverse+Holofoil
+function printingsFromUrl(url) {
+  try { return (new URL(url).searchParams.get("Printing") || "").split("|").filter(Boolean); } catch { return []; }
+}
+
+// Printing choices for the card detail view — only when TCGPlayer prices more than one
+function renderPrintingPicker(c) {
+  const printings = _priceFeed && _priceFeed[parseProductId(c.cardLink) || c.productId];
+  if (!printings || Object.keys(printings).length < 2) return "";
+  const names = Object.keys(printings).sort((a, b) => printings[a] - printings[b]);
+  return `
+    <div style="padding:10px 0 2px;">
+      <div style="margin-bottom:8px;">Which printing is yours?</div>
+      <div class="filter-chips">
+        ${names.map(n => `<button class="chip ${c.nmPrices?.printing === n ? 'active' : ''}" style="min-height:44px;" aria-pressed="${c.nmPrices?.printing === n}" onclick="event.stopPropagation(); setPrinting(${c.id}, '${n}')">${n} · $${Number(printings[n]).toFixed(2)}</button>`).join("")}
+      </div>
+    </div>`;
+}
+function setPrinting(id, printing) {
+  const c = collection[id];
+  if (!c || !_priceFeed) return;
+  c.printing = printing;
+  c.lastUpdated = Date.now();
+  const found = lookUpPrice(c, _priceFeed);
+  if (found) c.nmPrices = { ...(c.nmPrices || {}), market: found.market, printing: found.printing };
+  persistCollection(collection);
+  recordValueSnapshot();
+  render();
+  closeModal();
+  openCardDetail(id);
+}
+
+// Returns { printing, market } or null if TCGPlayer has no market price for this card
+function lookUpPrice(c, feed) {
+  const id = parseProductId(c.cardLink) || c.productId;
+  const printings = id && feed[id];
+  if (!printings) return null;
+  const wanted = printingsFromUrl(c.cardLink);
+  const printing = [c.printing, ...PRINTING_ORDER.filter(p => wanted.includes(p)), ...PRINTING_ORDER, ...Object.keys(printings)].find(p => p && printings[p] !== undefined);
+  return printing ? { printing, market: Number(printings[printing]).toFixed(2) } : null;
 }
 
 async function syncMarketPrices() {
-  // Only sync cards that have a proper TCGPlayer cardLink
-  const allCards = roster.filter(r => {
-    const c = collection[r.id];
-    return c?.cardLink && r.name && c.cardLink.includes("tcgplayer.com/product/");
-  });
-  if (allCards.length === 0) return;
-
-  let priceCache = loadLocal(PRICE_CACHE_KEY) || {};
-  const now = Date.now();
-  const stale = (entry) => !entry || (now - entry.ts) > PRICE_CACHE_TTL;
-
-  console.log(`💰 Syncing prices for ${allCards.length} cards...`);
-  let updated = 0;
-  let dirty = false;
-  let i = 0;
   const uid = CURRENT_USER_ID;
-
-  for (const r of allCards) {
-    i++;
-    const c = collection[r.id];
-    if (!c?.cardLink) continue; // removed by a sync while we were running
-    const setName = c.setName || parseSetName(c.cardLink);
-    const cardNumber = parseCardNumber(c.cardLink);
-    const cacheKey = `${r.name}__${setName || ""}__${cardNumber || ""}`;
-
-    let market = null;
-
-    if (!stale(priceCache[cacheKey])) {
-      market = priceCache[cacheKey].price;
-    } else {
-      await new Promise(res => setTimeout(res, 120));
-      console.log(`  [${i}/${allCards.length}] ${r.name} (${setName || "?"} #${cardNumber || "?"})`);
-      market = await fetchPtcgPriceWithTimeout(r.name, setName, cardNumber);
-      priceCache[cacheKey] = { price: market, ts: now };
-    }
-
-    if (CURRENT_USER_ID !== uid) return; // signed out or switched accounts
-    if (market !== null && collection[r.id]?.cardLink === c.cardLink) {
-      if (!collection[r.id].nmPrices) collection[r.id].nmPrices = {};
-      if (collection[r.id].nmPrices.market !== market) {
-        collection[r.id].nmPrices.market = market;
-        dirty = true;
-        updated++;
-      }
-    }
-
-    // Save progress every 10 cards so partial results aren't lost
-    if (i % 10 === 0) {
-      saveLocal(PRICE_CACHE_KEY, priceCache);
-      if (dirty) {
-        saveLocalState();
-        renderHeaderStats();
-      }
-    }
+  const feed = await loadPriceFeed();
+  if (!feed || CURRENT_USER_ID !== uid) return;
+  let updated = 0, missing = 0;
+  for (const c of Object.values(collection)) {
+    if (!c?.cardLink) continue;
+    const found = lookUpPrice(c, feed);
+    if (!found) { missing++; continue; } // keep whatever price is saved
+    if (Number(c.nmPrices?.market) === Number(found.market) && c.nmPrices.printing === found.printing) continue;
+    c.nmPrices = { ...(c.nmPrices || {}), market: found.market, printing: found.printing };
+    updated++;
   }
-
-  saveLocal(PRICE_CACHE_KEY, priceCache);
-
-  if (dirty) {
+  console.log(`💰 Prices: ${updated} updated, ${missing} without a TCGPlayer market price`);
+  if (updated > 0) {
     persistCollection(collection);
-    renderHeaderStats();
+    recordValueSnapshot();
     render();
-    console.log(`✅ Market prices updated for ${updated} cards`);
-  } else {
-    console.log("✅ Prices already current");
   }
 }
 
@@ -3350,7 +3136,7 @@ async function boot() {
     recordValueSnapshot();
     renderHeaderStats();
     if (result === "new") showNewTrainerWelcome();
-    else if (result === "ok") syncMarketPrices(); // from pokemontcg.io
+    else if (result === "ok") syncMarketPrices();
   });
 }
 
@@ -4098,6 +3884,7 @@ function openCardDetail(id) {
           ${c.collected ? `<div class="zoom-pricing-row"><span>Status</span><span class="val" style="color:var(--accent-green);">● Caught</span></div>` : `<div class="zoom-pricing-row"><span>Status</span><span class="val" style="color:var(--text-dim);">○ Not Caught</span></div>`}
           ${hasPrice(c) ? `<div class="zoom-pricing-row"><span>Spent</span><span class="val">$${Number(c.price).toFixed(2)}</span></div>` : ''}
           ${c.nmPrices?.market ? `<div class="zoom-pricing-row"><span>Market Value</span><span class="val" style="color:var(--accent-amber);font-weight:700;">$${c.nmPrices.market}</span></div>` : '<div class="zoom-pricing-row"><span>Market Value</span><span class="val" style="color:var(--text-dim);">—</span></div>'}
+          ${renderPrintingPicker(c)}
           ${c.nmPrices?.firstEd ? `<div class="zoom-pricing-row"><span>1st Edition</span><span class="val">$${c.nmPrices.firstEd}</span></div>` : ''}
           ${c.nmPrices?.lastSale ? `<div class="zoom-pricing-row"><span>Last Sale</span><span class="val">$${c.nmPrices.lastSale}</span></div>` : ''}
           <div style="display:flex; gap:6px; margin-top:12px; flex-wrap:wrap;">
@@ -4366,6 +4153,10 @@ function approveIngestor(cardId) {
   const r = roster.find(c => c.id === cardId);
   if (!r) return;
   const entry = { ...(collection[cardId] || {}) };
+  if (String(entry.productId || "") !== String(lastIngestorPreview.productId)) {
+    delete entry.nmPrices; // a different card: don't keep the old one's price
+    delete entry.printing;
+  }
   entry.cardLink = lastIngestorPreview.url;
   entry.productId = lastIngestorPreview.productId;
   entry.imageUrl = lastIngestorPreview.imageUrl;
@@ -4377,6 +4168,7 @@ function approveIngestor(cardId) {
   collection[cardId] = entry;
   persistCollection(collection);
   recordValueSnapshot();
+  syncMarketPrices(); // look up the new card's price right away
 
   // "Captured!" splash overlay inside the dialog
   const dialog = document.getElementById("addDialog");
@@ -4564,6 +4356,7 @@ function performImport() {
     if (raw.imageUrl) entry.imageUrl = String(raw.imageUrl);
     if (raw.setName) entry.setName = String(raw.setName);
     if (raw.nmPrices && typeof raw.nmPrices === "object") entry.nmPrices = raw.nmPrices;
+    if (raw.printing) entry.printing = String(raw.printing);
     if (raw.language) entry.language = raw.language;
     else if (entry.cardLink) entry.language = parseLanguageFromUrl(entry.cardLink);
     if (raw.addedAt) entry.addedAt = raw.addedAt;
