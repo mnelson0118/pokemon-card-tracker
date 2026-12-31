@@ -1,0 +1,38 @@
+name: Update card prices
+
+# Writes prices.json to the "prices" branch as a single commit, so the
+# repo doesn't grow every night and the website isn't republished.
+on:
+  schedule:
+    - cron: '30 21 * * *'  # once a day
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/fetch_prices.py'
+      - '.github/workflows/update-prices.yml'
+
+concurrency: update-prices
+
+jobs:
+  update-prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch prices
+        run: |
+          mkdir -p out
+          python3 scripts/fetch_prices.py out/prices.json
+
+      - name: Publish to the prices branch
+        run: |
+          cd out
+          git init -q -b prices
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add prices.json
+          git commit -q -m "Card prices"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" prices
