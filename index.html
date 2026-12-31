@@ -1246,8 +1246,7 @@
     font-weight: 600;
     letter-spacing: 0.5px;
     z-index: 2;
-    background: rgba(12, 14, 18, 0.7);
-    backdrop-filter: blur(4px);
+    background: rgba(12, 14, 18, 0.78); /* no backdrop blur: one per card made scrolling lag */
     padding: 2px 6px;
     border-radius: 3px;
   }
@@ -2231,6 +2230,28 @@
     .dex-entry-name { font-size: 12px; }
     .dex-entry-sub { font-size: 9px; }
     .dex-id { font-size: 8px; }
+
+    /* ---- Smooth scrolling ----
+       The page is tens of thousands of pixels tall with 1,025 cards. Skip
+       drawing off-screen cards, and drop effects that repaint the whole page. */
+    html, body { background: var(--screen-bg-deep); background-attachment: scroll; }
+    body::before { display: none; }           /* fully covered on phones anyway */
+    .screen-grid { display: none; }           /* near-invisible, but masks the full page height */
+    .screen {
+      overflow: visible;                      /* the page scrolls, not this box */
+      background: linear-gradient(180deg, var(--screen-bg-light) 0, var(--screen-bg) 900px) no-repeat top / 100% 900px, var(--screen-bg);
+    }
+    .screen.booting { overflow: hidden; }
+    .dex-entry {
+      content-visibility: auto;
+      contain-intrinsic-size: auto var(--dex-card-h, 170px);
+      transition: none;
+    }
+    .dex-entry-img,
+    .dex-entry.collected .dex-entry-img,
+    .dex-entry.collected .dex-entry-img.real-card { filter: none; transition: none; }
+    .chassis-header.scrolling .dome,
+    .chassis-header.scrolling .led { animation-play-state: paused; }
 
     /* ---- Other content ---- */
     .control-deck { display: none; }
@@ -3746,6 +3767,8 @@ function renderDex(el) {
     `}
   `;
 
+  measureDexCard();
+
   // Wire up search input (preserve focus + cursor)
   const search = document.getElementById("searchInput");
   if (search) {
@@ -3762,9 +3785,45 @@ function renderDex(el) {
   }
 }
 
+// Grid art is under 100px wide, so load the 200px TCGPlayer image instead of
+// the 1000px one. Falls back to the full image, then to the sprite.
+function thumbUrl(url) {
+  return /tcgplayer-cdn\.tcgplayer\.com\/product\/\d+_in_1000x1000\.jpg$/.test(url || "")
+    ? url.replace("_in_1000x1000.jpg", "_200w.jpg") : url;
+}
+function dexImgError(img, id) {
+  const full = img.dataset.full;
+  if (full && img.getAttribute("src") !== full) { img.src = full; return; }
+  img.onerror = null;
+  img.src = spriteUrl(id);
+  img.classList.remove("real-card");
+}
+
+// Give off-screen cards their exact height so the page never jumps while scrolling
+function measureDexCard() {
+  // Wait until the first cards are really drawn; a skipped card only reports the estimate
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const card = document.querySelector(".dex-entry");
+    if (!card || !card.offsetHeight) return;
+    document.documentElement.style.setProperty("--dex-card-h", (card.getBoundingClientRect().height - 2) + "px"); // minus borders
+  }));
+}
+window.addEventListener("resize", measureDexCard);
+document.fonts?.addEventListener?.("loadingdone", measureDexCard);
+
+// Pause the header lights while the page is moving
+let _scrollIdleTimer = null;
+window.addEventListener("scroll", () => {
+  const header = document.querySelector(".chassis-header");
+  if (!header) return;
+  if (!_scrollIdleTimer) header.classList.add("scrolling");
+  clearTimeout(_scrollIdleTimer);
+  _scrollIdleTimer = setTimeout(() => { _scrollIdleTimer = null; header.classList.remove("scrolling"); }, 200);
+}, { passive: true });
+
 function renderDexEntry(c) {
   const hasImage = !!c.imageUrl;
-  const img = hasImage ? c.imageUrl : spriteUrl(c.id);
+  const img = hasImage ? thumbUrl(c.imageUrl) : spriteUrl(c.id);
   const isJapanese = (c.language || parseLanguageFromUrl(c.cardLink)) === "japanese";
   return `
     <div class="dex-entry ${c.collected ? 'collected' : ''}" onclick="openCardDetail(${c.id})">
@@ -3772,7 +3831,7 @@ function renderDexEntry(c) {
       <span class="dex-status ${c.collected ? 'caught' : 'uncaught'}" title="${c.collected ? 'Caught' : 'Not yet caught'}">${c.collected ? '✓' : ''}</span>
       ${isJapanese ? `<span class="dex-lang-badge" title="Japanese">JP</span>` : ''}
       <div class="dex-entry-img-wrap">
-        <img class="dex-entry-img ${hasImage ? 'real-card' : ''}" src="${img}" alt="${c.name}" loading="lazy" onerror="this.src='${spriteUrl(c.id)}'; this.classList.remove('real-card');">
+        <img class="dex-entry-img ${hasImage ? 'real-card' : ''}" src="${img}" ${hasImage ? `data-full="${c.imageUrl}"` : ''} alt="${c.name}" loading="lazy" decoding="async" onerror="dexImgError(this, ${c.id})">
       </div>
       <div class="dex-entry-meta">
         <div class="dex-entry-name">${c.name}</div>
