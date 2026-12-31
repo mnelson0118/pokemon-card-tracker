@@ -892,6 +892,62 @@
     line-height: 1.6;
   }
 
+  /* Paid vs worth panel */
+  .pvw-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .pvw-box {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: var(--screen-bg-light);
+    border: 1px solid var(--screen-border-bright);
+    border-radius: 8px;
+    padding: 12px;
+    color: var(--text);
+    font-family: 'Bricolage Grotesque', sans-serif;
+    font-size: 14px;
+  }
+  .pvw-box + .pvw-box, .pvw-grid + .pvw-box { margin-top: 10px; }
+  .pvw-grid .pvw-box { margin-top: 0; }
+  button.pvw-box { cursor: pointer; border-color: #8A6A2A; }
+  .pvw-dim { color: #A3ABBB; font-size: 12px; }
+  .pvw-num { font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .pvw-up { color: var(--accent-green); }
+  .pvw-down { color: #FF7B86; }
+  .pvw-tabs { display: flex; gap: 8px; margin: 14px 0 6px; }
+  .pvw-tabs button, .pvw-more {
+    min-height: 44px;
+    flex: 1;
+    background: var(--screen-bg-light);
+    color: var(--text);
+    border: 1px solid var(--screen-border-bright);
+    border-radius: 8px;
+    font-family: 'Bricolage Grotesque', sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pvw-tabs button[aria-pressed="true"] { border-color: var(--accent-blue); color: #7CC4FF; }
+  .pvw-more { width: 100%; margin-top: 8px; }
+  .pvw-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 11px 0;
+    background: none;
+    border: none;
+    border-top: 1px solid var(--screen-border);
+    color: var(--text);
+    font-family: 'Bricolage Grotesque', sans-serif;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pvw-row .pvw-amt { font-family: 'JetBrains Mono', monospace; text-align: right; font-variant-numeric: tabular-nums; }
+  .pvw-row .pvw-sub { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #A3ABBB; }
+
   /* Filter toggle button — sits next to search */
   .filter-toggle {
     display: flex;
@@ -3200,6 +3256,156 @@ function computeStats() {
   return { total, collected, collectedList, spent, market: collectedMarket, totalMarket, completion };
 }
 
+// ----- Paid vs worth -----
+// Only caught cards with BOTH a price paid and a market price count, so the
+// two totals always cover the same cards. $0 paid is a real price.
+let gainSort = "up";
+let gainShowAll = false;
+
+function hasMarket(c) {
+  const m = c?.nmPrices?.market;
+  return m !== null && m !== undefined && m !== "" && !isNaN(Number(m));
+}
+function computeGains() {
+  const cards = [], needPaid = [], needMarket = [];
+  let paid = 0, worth = 0;
+  for (const r of roster) {
+    const c = collection[r.id];
+    if (!c?.collected) continue;
+    if (!hasPrice(c)) { needPaid.push(r); continue; }
+    if (!hasMarket(c)) { needMarket.push(r); continue; }
+    const p = Number(c.price), w = Number(c.nmPrices.market);
+    paid += p;
+    worth += w;
+    cards.push({ id: r.id, name: r.name, paid: p, worth: w, gain: Math.round((w - p) * 100) / 100 });
+  }
+  return { cards, needPaid, needMarket, paid, worth, gain: Math.round((worth - paid) * 100) / 100, total: cards.length + needPaid.length + needMarket.length };
+}
+const fmtMoney = (n) => "$" + Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtGain = (g) => (g > 0 ? "+" : g < 0 ? "-" : "") + fmtMoney(g);
+const gainClass = (g) => g > 0 ? "pvw-up" : g < 0 ? "pvw-down" : "";
+// Percent of what was paid; a free card has nothing to compare with
+function fmtGainPct(gain, paid) {
+  if (!(paid > 0)) return "free";
+  return (gain > 0 ? "+" : gain < 0 ? "-" : "") + Math.round(Math.abs(gain) / paid * 100).toLocaleString("en-US") + "%";
+}
+
+function renderGainRows(g) {
+  const list = g.cards
+    .filter(c => gainSort === "up" ? c.gain > 0 : c.gain < 0)
+    .sort((a, b) => gainSort === "up" ? b.gain - a.gain : a.gain - b.gain);
+  if (list.length === 0) return `<div class="chart-empty">${gainSort === "up" ? "No cards are worth more than you paid yet." : "No cards are worth less than you paid."}</div>`;
+  return list.slice(0, gainShowAll ? list.length : 5).map(c => `
+    <button class="pvw-row" onclick="openCardDetail(${c.id})">
+      <span>${c.name}<br><span class="pvw-sub">${fmtMoney(c.paid)} → ${fmtMoney(c.worth)}</span></span>
+      <span class="pvw-amt ${gainClass(c.gain)}">${fmtGain(c.gain)}<br><span style="font-size:12px;">${fmtGainPct(c.gain, c.paid)}</span></span>
+    </button>`).join("")
+    + (list.length > 5 ? `<button class="pvw-more" onclick="gainShowAll = !gainShowAll; render()">${gainShowAll ? "Show top 5" : `Show all ${list.length}`}</button>` : "");
+}
+function setGainSort(sort) { gainSort = sort; gainShowAll = false; render(); }
+
+function renderGainPanel() {
+  const g = computeGains();
+  if (g.total === 0) return "";
+  const notes = [];
+  if (g.needPaid.length) notes.push(`${g.needPaid.length} need${g.needPaid.length === 1 ? "s" : ""} a price paid`);
+  if (g.needMarket.length) notes.push(`${g.needMarket.length} need${g.needMarket.length === 1 ? "s" : ""} a market price`);
+  const basis = `Based on ${g.cards.length} of ${g.total} collected cards`;
+  return `
+    <div class="chart-block" id="gainPanel">
+      <div class="chart-header"><span class="chart-label">Paid vs Worth</span></div>
+      <div class="pvw-grid">
+        <div class="pvw-box"><div class="pvw-dim">You paid</div><div class="pvw-num">${fmtMoney(g.paid)}</div></div>
+        <div class="pvw-box"><div class="pvw-dim">Worth now</div><div class="pvw-num" style="color:var(--accent-amber);">${fmtMoney(g.worth)}</div></div>
+      </div>
+      <div class="pvw-box">
+        <div class="pvw-dim">Total ${g.gain < 0 ? "loss" : "gain"}</div>
+        <div class="pvw-num ${gainClass(g.gain)}" style="font-size:26px;">${fmtGain(g.gain)}${g.paid > 0 ? ` <span style="font-size:15px;">${fmtGainPct(g.gain, g.paid)}</span>` : ""}</div>
+      </div>
+      ${notes.length ? `
+        <button class="pvw-box" onclick="openMissingPrices()">
+          <div>${basis}</div>
+          <div class="pvw-dim" style="margin-top:4px;">${notes.join(" · ")} ›</div>
+        </button>` : `<div class="pvw-dim" style="margin-top:10px;">${basis}</div>`}
+      ${g.cards.length ? `
+        <div class="pvw-tabs">
+          <button aria-pressed="${gainSort === "up"}" onclick="setGainSort('up')">Top gains</button>
+          <button aria-pressed="${gainSort === "down"}" onclick="setGainSort('down')">Top losses</button>
+        </div>
+        ${renderGainRows(g)}` : ""}
+    </div>`;
+}
+
+// Cards left out of the totals, so the gaps can be filled in one after another
+function openMissingPrices() {
+  const g = computeGains();
+  const row = (r, action, hint) => `
+    <button class="pvw-row" onclick="${action}">
+      <span>${r.name} <span class="pvw-sub">#${String(r.id).padStart(4, "0")}</span></span>
+      <span class="pvw-sub">${hint} ›</span>
+    </button>`;
+  closeModal();
+  showModal(`
+    <div class="dialog" onclick="event.stopPropagation()">
+      <button class="dialog-close" onclick="closeModal()">✕</button>
+      <div class="dialog-title">Missing prices</div>
+      ${g.needPaid.length ? `
+        <div class="dialog-section-label">Needs a price paid (${g.needPaid.length})</div>
+        ${g.needPaid.map(r => row(r, `openPaidDialog(${r.id}, true)`, "Add price")).join("")}` : ""}
+      ${g.needMarket.length ? `
+        <div class="dialog-section-label">Needs a market price (${g.needMarket.length})</div>
+        <div class="dialog-hint">TCGPlayer has no price for these yet, or the card has no TCGPlayer link.</div>
+        ${g.needMarket.map(r => row(r, `closeModal(); openCardDetail(${r.id})`, "Open card")).join("")}` : ""}
+      ${!g.needPaid.length && !g.needMarket.length ? `<div class="dialog-body"><p>All your cards have both prices.</p></div>` : ""}
+    </div>
+  `);
+}
+
+// Edit what was paid for a card that's already caught
+function openPaidDialog(id, fromList) {
+  const r = roster.find(c => c.id === id);
+  const c = collection[id];
+  if (!r || !c) return;
+  closeModal();
+  showModal(`
+    <div class="dialog" onclick="event.stopPropagation()">
+      <button class="dialog-close" onclick="closeModal()">✕</button>
+      <div class="dialog-title">Price paid</div>
+      <div class="dialog-name-row">
+        <span class="dialog-name-id">#${String(r.id).padStart(4, '0')}</span>
+        <span class="dialog-name">${r.name}</span>
+      </div>
+      <div class="dialog-body"><p class="lcd-dim">What did you pay for this card? Enter 0 if it was free.</p></div>
+      <div style="position:relative;">
+        <span style="position:absolute; left:14px; top:12px; color:var(--accent-amber); font-size:16px; font-family:'JetBrains Mono', monospace; font-weight:700;">$</span>
+        <input type="number" inputmode="decimal" class="dialog-input" id="paidInput" placeholder="0.00" step="0.01" min="0" style="padding-left:30px; font-size:16px;" value="${hasPrice(c) ? c.price : ''}">
+      </div>
+      <div class="dialog-actions">
+        <button class="dialog-btn" onclick="${fromList ? "openMissingPrices()" : "closeModal()"}">${fromList ? "Back" : "Cancel"}</button>
+        <button class="dialog-btn primary" onclick="savePaid(${id}, ${!!fromList})">Save</button>
+      </div>
+    </div>
+  `);
+  const input = document.getElementById("paidInput");
+  input.focus();
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") savePaid(id, fromList); });
+}
+function savePaid(id, fromList) {
+  const c = collection[id];
+  const raw = document.getElementById("paidInput")?.value ?? "";
+  const v = parseFloat(raw);
+  if (!c) return;
+  if (raw !== "" && (isNaN(v) || v < 0)) { toast("Enter a price of 0 or more"); return; }
+  c.price = raw === "" ? null : v;
+  c.lastUpdated = Date.now();
+  persistCollection(collection);
+  render();
+  closeModal();
+  const g = computeGains();
+  if (fromList && g.needPaid.length > 0) openMissingPrices();
+  else toast("Price saved");
+}
+
 // Always-visible stats strip in the chassis header
 function renderHeaderStats() {
   const el = document.getElementById("headerStats");
@@ -3297,6 +3503,8 @@ function renderStats(el) {
         <span class="lcd-dim">ID · ${trainerId}</span>
       </div>
     </div>
+
+    ${renderGainPanel()}
 
     <div class="chart-block">
       <div class="chart-header">
@@ -3884,12 +4092,17 @@ function openCardDetail(id) {
           ${c.collected ? `<div class="zoom-pricing-row"><span>Status</span><span class="val" style="color:var(--accent-green);">● Caught</span></div>` : `<div class="zoom-pricing-row"><span>Status</span><span class="val" style="color:var(--text-dim);">○ Not Caught</span></div>`}
           ${hasPrice(c) ? `<div class="zoom-pricing-row"><span>Spent</span><span class="val">$${Number(c.price).toFixed(2)}</span></div>` : ''}
           ${c.nmPrices?.market ? `<div class="zoom-pricing-row"><span>Market Value</span><span class="val" style="color:var(--accent-amber);font-weight:700;">$${c.nmPrices.market}</span></div>` : '<div class="zoom-pricing-row"><span>Market Value</span><span class="val" style="color:var(--text-dim);">—</span></div>'}
+          ${c.collected && hasPrice(c) && hasMarket(c) ? (() => {
+            const g = Math.round((Number(c.nmPrices.market) - Number(c.price)) * 100) / 100;
+            return `<div class="zoom-pricing-row"><span>${g < 0 ? "Loss" : "Gain"}</span><span class="val ${gainClass(g)}" style="color:${g > 0 ? "var(--accent-green)" : g < 0 ? "#FF7B86" : "inherit"};">${fmtGain(g)} (${fmtGainPct(g, Number(c.price))})</span></div>`;
+          })() : ""}
           ${renderPrintingPicker(c)}
           ${c.nmPrices?.firstEd ? `<div class="zoom-pricing-row"><span>1st Edition</span><span class="val">$${c.nmPrices.firstEd}</span></div>` : ''}
           ${c.nmPrices?.lastSale ? `<div class="zoom-pricing-row"><span>Last Sale</span><span class="val">$${c.nmPrices.lastSale}</span></div>` : ''}
           <div style="display:flex; gap:6px; margin-top:12px; flex-wrap:wrap;">
             ${c.collected ? `
               <button class="dialog-btn danger" onclick="event.stopPropagation(); uncatch(${c.id})">Release</button>
+              <button class="dialog-btn" onclick="event.stopPropagation(); openPaidDialog(${c.id})">${hasPrice(c) ? "Edit price" : "Add price"}</button>
             ` : `
               <button class="dialog-btn primary" onclick="event.stopPropagation(); catchPrompt(${c.id})">Catch it!</button>
             `}
@@ -3924,7 +4137,7 @@ function openCardDetail(id) {
           <span style="font-size:18px;">↗</span>
         </a>
         <div class="dialog-actions">
-          ${!c.collected ? `<button class="dialog-btn" onclick="closeModal(); catchPrompt(${c.id})">Mark collected</button>` : ''}
+          ${!c.collected ? `<button class="dialog-btn" onclick="closeModal(); catchPrompt(${c.id})">Mark collected</button>` : `<button class="dialog-btn" onclick="openPaidDialog(${c.id})">${hasPrice(c) ? "Edit price" : "Add price"}</button>`}
           <button class="dialog-btn primary" onclick="closeModal(); openAddDialog(${c.id})">Paste card URL</button>
         </div>
       </div>
