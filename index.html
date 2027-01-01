@@ -3612,6 +3612,14 @@ function renderStats(el) {
 
     ${renderGainChart()}
 
+    <div class="chart-block">
+      <div class="chart-header">
+        <span class="chart-label">Market Value Over Time</span>
+        <span class="lcd-glow">$${Math.round(s.market).toLocaleString()}</span>
+      </div>
+      ${renderChart(valueHistory)}
+    </div>
+
     <div class="progress-block">
       <div class="progress-header">
         <span class="lcd-dim">National Dex Progress</span>
@@ -3705,6 +3713,43 @@ function renderStats(el) {
 }
 
 // SVG sparkline chart for value history
+function renderChart(history) {
+  if (!history || history.length < 2) {
+    return `<div class="chart-empty">Not enough data yet<br><span class="lcd-faint" style="font-size:11px;">Add cards to start tracking value over time</span></div>`;
+  }
+  const W = 600, H = 110;
+  const pad = 8;
+  const values = history.map(h => h.value);
+  const min = Math.min(...values, 0);
+  const max = Math.max(...values, 1);
+  const range = max - min || 1;
+  const step = (W - pad * 2) / Math.max(history.length - 1, 1);
+  const points = history.map((h, i) => {
+    const x = pad + i * step;
+    const y = pad + (H - pad * 2) - ((h.value - min) / range) * (H - pad * 2);
+    return [x, y];
+  });
+  const linePath = points.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  const fillPath = linePath + ` L${points[points.length - 1][0].toFixed(1)},${H - pad} L${pad},${H - pad} Z`;
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="rgba(244, 183, 64, 0.25)"/>
+          <stop offset="100%" stop-color="rgba(244, 183, 64, 0)"/>
+        </linearGradient>
+      </defs>
+      <!-- Grid lines -->
+      ${[0, 0.25, 0.5, 0.75, 1].map(p =>
+        `<line x1="0" x2="${W}" y1="${pad + (H - pad * 2) * p}" y2="${pad + (H - pad * 2) * p}" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3,3"/>`
+      ).join('')}
+      <path d="${fillPath}" fill="url(#chartFill)"/>
+      <path d="${linePath}" fill="none" stroke="#F4B740" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" style="filter: drop-shadow(0 0 4px rgba(244, 183, 64, 0.5));"/>
+      ${points.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.5" fill="#F4B740" stroke="#15171C" stroke-width="1"/>`).join('')}
+    </svg>
+  `;
+}
+
 // ----- Paid vs worth over time -----
 let gainRange = "all"; // days to show: 30, 90 or "all"
 const dayMs = (day) => new Date(day + "T12:00:00").getTime();
