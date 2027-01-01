@@ -948,6 +948,27 @@
   .pvw-row .pvw-amt { font-family: 'JetBrains Mono', monospace; text-align: right; font-variant-numeric: tabular-nums; }
   .pvw-row .pvw-sub { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #A3ABBB; }
 
+  /* Paid vs worth over time */
+  .gc-read { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; min-height: 42px; margin-bottom: 12px; font-size: 13px; color: #A3ABBB; }
+  .gc-read b { color: var(--text-bright); font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
+  .gc-read .pvw-up b { color: var(--accent-green); }
+  .gc-read .pvw-down b { color: #FF7B86; }
+  .gc-read i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; margin-right: 6px; vertical-align: middle; }
+  .gc-day { width: 100%; font-weight: 600; color: var(--text); }
+  .gc-wrap { display: flex; gap: 8px; height: 170px; padding: 6px 6px 6px 0; }
+  .gc-y { position: relative; width: 46px; flex-shrink: 0; }
+  .gc-y span { position: absolute; right: 0; transform: translateY(-50%); font-family: 'JetBrains Mono', monospace; font-size: 10px; color: #A3ABBB; }
+  .gc-plot { position: relative; flex: 1; min-width: 0; touch-action: pan-y; cursor: crosshair; outline-offset: 6px; }
+  .gc-plot svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .gc-cross { display: none; position: absolute; top: 0; bottom: 0; width: 1px; background: #5C6478; pointer-events: none; }
+  .gc-dot { display: none; position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; box-shadow: 0 0 0 2px var(--screen-bg-card); pointer-events: none; }
+  .gc-x { display: flex; justify-content: space-between; margin: 6px 6px 0 54px; font-family: 'JetBrains Mono', monospace; font-size: 10px; color: #A3ABBB; }
+  .gc-table { margin-top: 10px; font-size: 13px; color: #A3ABBB; }
+  .gc-table summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+  .gc-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .gc-table th, .gc-table td { text-align: right; padding: 6px 0; border-top: 1px solid var(--screen-border); }
+  .gc-table th:first-child, .gc-table td:first-child { text-align: left; }
+
   /* Filter toggle button — sits next to search */
   .filter-toggle {
     display: flex;
@@ -2761,6 +2782,33 @@ function setPrinting(id, printing) {
   openCardDetail(id);
 }
 
+// ----- Set names, by product ID -----
+// sets.json lists the products in every TCGPlayer set. It's only downloaded when a
+// card's set isn't known on this device yet.
+const SET_FEED_URL = PRICE_FEED_URL.replace("prices.json", "sets.json");
+const SET_NAMES_KEY = "pokedex_v2:setNames"; // { productId: set name }
+
+// "SV03: Obsidian Flames" → "Obsidian Flames", "XY - Evolutions" → "Evolutions"
+function tidySetName(name) {
+  return name.replace(/^(?:[A-Za-z]{1,4}[\w+-]{0,5}: |(?:SM|XY) - )/, "").trim() || name;
+}
+async function loadSetNames(productIds) {
+  const known = loadLocal(SET_NAMES_KEY) || {};
+  const unknown = new Set(productIds.filter(id => !known[id]));
+  if (unknown.size === 0) return known;
+  try {
+    const res = await fetch(SET_FEED_URL);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    for (const [name, ids] of Object.entries(await res.json())) {
+      for (const id of ids) if (unknown.has(String(id))) known[id] = tidySetName(name);
+    }
+    saveLocal(SET_NAMES_KEY, known);
+  } catch (e) {
+    console.warn("Set names unavailable:", e.message);
+  }
+  return known;
+}
+
 // Returns { printing, market } or null if TCGPlayer has no market price for this card
 function lookUpPrice(c, feed) {
   const id = parseProductId(c.cardLink) || c.productId;
@@ -2773,22 +2821,34 @@ function lookUpPrice(c, feed) {
 
 async function syncMarketPrices() {
   const uid = CURRENT_USER_ID;
+  const idOf = (c) => String(parseProductId(c?.cardLink) || "");
   const feed = await loadPriceFeed();
-  if (!feed || CURRENT_USER_ID !== uid) return;
+  const setNames = await loadSetNames(Object.values(collection).map(idOf).filter(Boolean));
+  if (CURRENT_USER_ID !== uid) return;
   let updated = 0, missing = 0;
   for (const c of Object.values(collection)) {
     if (!c?.cardLink) continue;
-    const found = lookUpPrice(c, feed);
-    if (!found) { missing++; continue; } // keep whatever price is saved
-    if (Number(c.nmPrices?.market) === Number(found.market) && c.nmPrices.printing === found.printing) continue;
-    c.nmPrices = { ...(c.nmPrices || {}), market: found.market, printing: found.printing };
-    updated++;
+    let changed = false;
+    const setName = setNames[idOf(c)];
+    if (setName && c.setName !== setName) { c.setName = setName; changed = true; }
+    const found = feed && lookUpPrice(c, feed);
+    if (!found) missing++; // keep whatever price is saved
+    else if (Number(c.nmPrices?.market) !== Number(found.market) || c.nmPrices.printing !== found.printing) {
+      c.nmPrices = { ...(c.nmPrices || {}), market: found.market, printing: found.printing };
+      changed = true;
+    }
+    if (changed) updated++;
   }
-  console.log(`💰 Prices: ${updated} updated, ${missing} without a TCGPlayer market price`);
+  console.log(`💰 Cards: ${updated} updated, ${missing} without a TCGPlayer market price`);
+  _pricesChecked = true;
+  snapshotGains();
   if (updated > 0) {
     persistCollection(collection);
     recordValueSnapshot();
     render();
+  } else if (pendingGainDays().length > 0) {
+    syncNow();
+    if (currentView === "stats") render();
   }
 }
 
@@ -2858,6 +2918,9 @@ function loadDeviceCopy(uid) {
   // Missing local data must never look like "the user deleted everything"
   syncShadow = cardIdsOf(collection).length > 0 ? (shadow || null) : null;
   syncLoadedUid = null;
+  gainHistory = (uid && loadLocal(`pokedex_v2:gainHistory:${uid}`)) || {};
+  _cloudGains = null;
+  _pricesChecked = false;
   if (uid) saveLocal(SYNC_OWNER_KEY, uid);
   saveLocalState();
 }
@@ -2949,6 +3012,7 @@ async function runSync({ load = false, keepalive = false }) {
       const data = await cloudRequest("GET");
       if (CURRENT_USER_ID !== uid) return "error";
       const changed = mergeCloud(data || {});
+      mergeCloudGains(data?._history);
       syncLoadedUid = uid;
       saveLocalState();
       if (changed) render();
@@ -2958,8 +3022,12 @@ async function runSync({ load = false, keepalive = false }) {
       }
     }
     const ids = pendingCardIds();
-    if (ids.length > 0) {
+    snapshotGains();
+    const days = pendingGainDays();
+    if (ids.length > 0 || days.length > 0) {
       const body = { _initialized: true };
+      const sentDays = {};
+      for (const d of days) body[`_history/${d}`] = sentDays[d] = { ...gainHistory[d] };
       const sent = {};
       for (const id of ids) {
         sent[id] = canonEntry(collection[id]);
@@ -2971,6 +3039,7 @@ async function runSync({ load = false, keepalive = false }) {
         if (sent[id]) syncShadow[id] = sent[id];
         else delete syncShadow[id];
       }
+      Object.assign(_cloudGains, sentDays);
       saveLocalState();
       console.log(`✅ Firebase: saved ${ids.length} changed card(s)`);
     }
@@ -3027,6 +3096,41 @@ function persistCollection(col) {
   renderSyncStatus();
   clearTimeout(_syncTimer);
   _syncTimer = setTimeout(() => syncNow(), 2000);
+}
+
+// ----- Paid vs worth, day by day -----
+// One total per day, saved with the collection so every device shows the same chart.
+let gainHistory = {};       // { "2026-12-31": { paid, worth, cards } }
+let _cloudGains = null;     // what the cloud holds; null until it has been read
+let _pricesChecked = false; // don't record a day before prices have been refreshed
+const gainHistoryKey = () => `pokedex_v2:gainHistory:${CURRENT_USER_ID}`;
+const sameGain = (a, b) => !!a && !!b && a.paid === b.paid && a.worth === b.worth && a.cards === b.cards;
+
+// The user's own calendar day, not UTC
+function localDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function snapshotGains() {
+  if (!CURRENT_USER_ID || syncLoadedUid !== CURRENT_USER_ID || !_pricesChecked) return;
+  const g = computeGains();
+  if (g.cards.length === 0) return;
+  const today = { paid: Math.round(g.paid * 100) / 100, worth: Math.round(g.worth * 100) / 100, cards: g.cards.length };
+  if (sameGain(gainHistory[localDay()], today)) return;
+  gainHistory[localDay()] = today;
+  saveLocal(gainHistoryKey(), gainHistory);
+}
+function pendingGainDays() {
+  if (!_cloudGains) return [];
+  return Object.keys(gainHistory).filter(d => !sameGain(gainHistory[d], _cloudGains[d]));
+}
+function mergeCloudGains(cloud) {
+  _cloudGains = {};
+  for (const [day, v] of Object.entries(cloud || {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof v?.paid !== "number" || typeof v?.worth !== "number") continue;
+    _cloudGains[day] = v;
+    gainHistory[day] = { ...v };
+  }
+  saveLocal(gainHistoryKey(), gainHistory);
 }
 
 // Track market value over time (one snapshot per day, stored locally)
@@ -3506,13 +3610,7 @@ function renderStats(el) {
 
     ${renderGainPanel()}
 
-    <div class="chart-block">
-      <div class="chart-header">
-        <span class="chart-label">Market Value Over Time</span>
-        <span class="lcd-glow">$${Math.round(s.market).toLocaleString()}</span>
-      </div>
-      ${renderChart(valueHistory)}
-    </div>
+    ${renderGainChart()}
 
     <div class="progress-block">
       <div class="progress-header">
@@ -3607,41 +3705,127 @@ function renderStats(el) {
 }
 
 // SVG sparkline chart for value history
-function renderChart(history) {
-  if (!history || history.length < 2) {
-    return `<div class="chart-empty">Not enough data yet<br><span class="lcd-faint" style="font-size:11px;">Add cards to start tracking value over time</span></div>`;
+// ----- Paid vs worth over time -----
+let gainRange = "all"; // days to show: 30, 90 or "all"
+const dayMs = (day) => new Date(day + "T12:00:00").getTime();
+const fmtDay = (day) => day === localDay() ? "Today" : new Date(day + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", ...(day.slice(0, 4) !== localDay().slice(0, 4) ? { year: "numeric" } : {}) });
+function setGainRange(r) { gainRange = r; render(); }
+
+function gainChartDays() {
+  const all = Object.keys(gainHistory).sort();
+  if (gainRange === "all" || all.length === 0) return all;
+  const from = dayMs(localDay()) - gainRange * 86400000;
+  return all.filter(d => dayMs(d) >= from);
+}
+
+// Axis step: a round number that fits the highest value in three steps
+function niceStep(max) {
+  const raw = (max || 1) / 3;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(m => m * pow).find(x => x >= raw);
+}
+
+function renderGainChart() {
+  const all = Object.keys(gainHistory).sort();
+  if (all.length === 0) return "";
+  const days = gainChartDays();
+  const span = (dayMs(all[all.length - 1]) - dayMs(all[0])) / 86400000;
+  const header = `<div class="chart-header"><span class="chart-label">Paid vs Worth Over Time</span></div>`;
+  const ranges = span > 30 ? `
+    <div class="pvw-tabs" style="margin:0 0 12px;">
+      ${[[30, "30 days"], [90, "90 days"], ["all", "All"]].map(([r, label]) =>
+        `<button aria-pressed="${gainRange === r}" onclick="setGainRange(${typeof r === "number" ? r : `'${r}'`})">${label}</button>`).join("")}
+    </div>` : "";
+  if (days.length < 2) {
+    return `<div class="chart-block" id="gainChart">${header}${ranges}
+      <div class="chart-empty">${all.length < 2 ? "Your first day is saved.<br>The chart starts once there's a second day to compare." : "Not enough days in this range yet."}</div></div>`;
   }
-  const W = 600, H = 110;
-  const pad = 8;
-  const values = history.map(h => h.value);
-  const min = Math.min(...values, 0);
-  const max = Math.max(...values, 1);
-  const range = max - min || 1;
-  const step = (W - pad * 2) / Math.max(history.length - 1, 1);
-  const points = history.map((h, i) => {
-    const x = pad + i * step;
-    const y = pad + (H - pad * 2) - ((h.value - min) / range) * (H - pad * 2);
-    return [x, y];
-  });
-  const linePath = points.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
-  const fillPath = linePath + ` L${points[points.length - 1][0].toFixed(1)},${H - pad} L${pad},${H - pad} Z`;
+  const step = niceStep(Math.max(...days.map(d => Math.max(gainHistory[d].paid, gainHistory[d].worth))));
+  const top = step * 3;
+  const t0 = dayMs(days[0]), t1 = dayMs(days[days.length - 1]);
+  const x = (d) => (dayMs(d) - t0) / (t1 - t0) * 100;
+  const y = (v) => 100 - v / top * 100;
+  const path = (k) => days.map((d, i) => `${i ? "L" : "M"}${x(d).toFixed(2)},${y(gainHistory[d][k]).toFixed(2)}`).join("");
+  const tick = (v) => "$" + v.toLocaleString("en-US", { maximumFractionDigits: v < 10 ? 2 : 0 });
   return `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-      <defs>
-        <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="rgba(244, 183, 64, 0.25)"/>
-          <stop offset="100%" stop-color="rgba(244, 183, 64, 0)"/>
-        </linearGradient>
-      </defs>
-      <!-- Grid lines -->
-      ${[0, 0.25, 0.5, 0.75, 1].map(p =>
-        `<line x1="0" x2="${W}" y1="${pad + (H - pad * 2) * p}" y2="${pad + (H - pad * 2) * p}" stroke="rgba(255,255,255,0.05)" stroke-dasharray="3,3"/>`
-      ).join('')}
-      <path d="${fillPath}" fill="url(#chartFill)"/>
-      <path d="${linePath}" fill="none" stroke="#F4B740" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" style="filter: drop-shadow(0 0 4px rgba(244, 183, 64, 0.5));"/>
-      ${points.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.5" fill="#F4B740" stroke="#15171C" stroke-width="1"/>`).join('')}
-    </svg>
-  `;
+    <div class="chart-block" id="gainChart">
+      ${header}${ranges}
+      <div class="gc-read" id="gcRead" aria-live="polite">${gainReadout(days[days.length - 1])}</div>
+      <div class="gc-wrap">
+        <div class="gc-y">${[3, 2, 1, 0].map(n => `<span style="top:${100 - n / 3 * 100}%">${tick(step * n)}</span>`).join("")}</div>
+        <div class="gc-plot" id="gcPlot" tabindex="0" role="img" aria-label="Line chart of price paid and worth by day. Use the left and right arrow keys to read each day."
+          ontouchstart="event.stopPropagation(); gainPoint(event.touches[0].clientX)" ontouchmove="gainPoint(event.touches[0].clientX)" ontouchend="event.stopPropagation()"
+          onpointermove="if (event.pointerType === 'mouse') gainPoint(event.clientX)" onpointerleave="if (event.pointerType === 'mouse') gainSelect(-1)" onkeydown="gainKey(event)">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            ${[0, 1, 2, 3].map(n => `<line x1="0" x2="100" y1="${n / 3 * 100}" y2="${n / 3 * 100}" stroke="#2A2F3A" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("")}
+            <path d="${path("paid")}" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+            <path d="${path("worth")}" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+          </svg>
+          <div class="gc-cross" id="gcCross"></div>
+          <div class="gc-dot" id="gcPaid" style="background:#3987e5;"></div>
+          <div class="gc-dot" id="gcWorth" style="background:#c98500;"></div>
+        </div>
+      </div>
+      <div class="gc-x"><span>${fmtDay(days[0])}</span><span>${fmtDay(days[days.length - 1])}</span></div>
+      <details class="gc-table">
+        <summary>Show as a table</summary>
+        <table>
+          <tr><th>Day</th><th>Paid</th><th>Worth</th><th>Gain</th></tr>
+          ${days.slice().reverse().map(d => { const h = gainHistory[d], g = Math.round((h.worth - h.paid) * 100) / 100; return `<tr><td>${fmtDay(d)}</td><td>${fmtMoney(h.paid)}</td><td>${fmtMoney(h.worth)}</td><td>${fmtGain(g)}</td></tr>`; }).join("")}
+        </table>
+      </details>
+    </div>`;
+}
+
+// The line above the chart: names both lines and gives the numbers for one day
+function gainReadout(day) {
+  const h = gainHistory[day];
+  const g = Math.round((h.worth - h.paid) * 100) / 100;
+  return `
+    <span class="gc-day">${fmtDay(day)} <span class="${gainClass(g)}" style="margin-left:8px;"><b>${fmtGain(g)}</b></span></span>
+    <span><i style="background:#3987e5;"></i>Paid <b>${fmtMoney(h.paid)}</b></span>
+    <span><i style="background:#c98500;"></i>Worth <b>${fmtMoney(h.worth)}</b></span>`;
+}
+
+// Highlight one day (-1 = back to the latest)
+let _gainIndex = -1;
+function gainSelect(i) {
+  const plot = document.getElementById("gcPlot");
+  const days = gainChartDays();
+  if (!plot || days.length < 2) return;
+  const on = i >= 0;
+  _gainIndex = on ? Math.min(i, days.length - 1) : -1;
+  const day = days[on ? _gainIndex : days.length - 1];
+  document.getElementById("gcRead").innerHTML = gainReadout(day);
+  const t0 = dayMs(days[0]), t1 = dayMs(days[days.length - 1]);
+  const left = (dayMs(day) - t0) / (t1 - t0) * 100 + "%";
+  const top = niceStep(Math.max(...days.map(d => Math.max(gainHistory[d].paid, gainHistory[d].worth)))) * 3;
+  const cross = document.getElementById("gcCross");
+  cross.style.display = on ? "block" : "none";
+  cross.style.left = left;
+  for (const [id, k] of [["gcPaid", "paid"], ["gcWorth", "worth"]]) {
+    const dot = document.getElementById(id);
+    dot.style.display = on ? "block" : "none";
+    dot.style.left = left;
+    dot.style.top = 100 - gainHistory[day][k] / top * 100 + "%";
+  }
+}
+function gainPoint(clientX) {
+  const box = document.getElementById("gcPlot").getBoundingClientRect();
+  const days = gainChartDays();
+  const t0 = dayMs(days[0]), t1 = dayMs(days[days.length - 1]);
+  const t = t0 + (clientX - box.left) / box.width * (t1 - t0);
+  let best = 0;
+  days.forEach((d, i) => { if (Math.abs(dayMs(d) - t) < Math.abs(dayMs(days[best]) - t)) best = i; });
+  gainSelect(best);
+}
+function gainKey(e) {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  e.stopPropagation();
+  const last = gainChartDays().length - 1;
+  const now = _gainIndex < 0 ? last : _gainIndex;
+  gainSelect(Math.max(0, Math.min(last, now + (e.key === "ArrowLeft" ? -1 : 1))));
 }
 
 // ----- DEX VIEW -----
@@ -4461,6 +4645,7 @@ function exportCollection() {
     version: "v10",
     collection,
     valueHistory,
+    gainHistory,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -4593,6 +4778,15 @@ function performImport() {
     for (const [id, entry] of Object.entries(normalized)) {
       collection[id] = { ...(collection[id] || {}), ...entry };
     }
+  }
+  // Restore days this account doesn't have; never overwrite recorded ones
+  if (parsed.collection && parsed.gainHistory && typeof parsed.gainHistory === "object") {
+    for (const [day, v] of Object.entries(parsed.gainHistory)) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && typeof v?.paid === "number" && typeof v?.worth === "number" && !gainHistory[day]) {
+        gainHistory[day] = { paid: v.paid, worth: v.worth, cards: Number(v.cards) || 0 };
+      }
+    }
+    saveLocal(gainHistoryKey(), gainHistory);
   }
   persistCollection(collection);
 
@@ -4880,7 +5074,10 @@ async function startWithAuth() {
         syncError = null;
         loadDeviceCopy(user.uid);
         render();
-        syncNow({ load: true }).then(() => render());
+        syncNow({ load: true }).then(result => {
+          render();
+          if (result === "ok") syncMarketPrices();
+        });
       }
     } else {
       authShowLogin();
