@@ -4,7 +4,9 @@ Prices are keyed by TCGPlayer product ID, the number in every card link, so each
 card gets its own price. TCGCSV asks for one sync a day, a custom User-Agent and
 a short pause between requests, and it doesn't allow calls from a web page.
 
-Output: {"updated": "...", "prices": {"<productId>": {"<printing>": market, ...}}}
+Output, in the given folder:
+  prices.json  {"updated": "...", "prices": {"<productId>": {"<printing>": market, ...}}}
+  sets.json    {"<set name>": [productId, ...]}
 """
 import json
 import sys
@@ -29,15 +31,18 @@ def get(path):
             time.sleep(5 * (attempt + 1))
 
 
-def main(out_path):
+def main(out_dir):
     updated = get("/last-updated.txt").strip()
     prices = {}
+    sets = {}
     for category, name in CATEGORIES.items():
         groups = json.loads(get(f"/tcgplayer/{category}/groups"))["results"]
         before = len(prices)
         for group in groups:
             time.sleep(0.12)
             rows = json.loads(get(f"/tcgplayer/{category}/{group['groupId']}/prices"))["results"]
+            if rows:
+                sets.setdefault(group["name"], []).extend(sorted({row["productId"] for row in rows}))
             for row in rows:
                 if row.get("marketPrice") is not None:
                     prices.setdefault(str(row["productId"]), {})[row["subTypeName"]] = row["marketPrice"]
@@ -46,8 +51,9 @@ def main(out_path):
         # Never replace a good file with a broken one
         if found < 1000:
             sys.exit(f"Too few prices for {name}; keeping yesterday's file")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"updated": updated, "prices": prices}, f, separators=(",", ":"))
+    for name, data in (("prices.json", {"updated": updated, "prices": prices}), ("sets.json", sets)):
+        with open(f"{out_dir}/{name}", "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"), ensure_ascii=False)
 
 
 if __name__ == "__main__":
