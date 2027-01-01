@@ -2,8 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta name="theme-color" content="#8B0000">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#7A1623">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="app-icon-180.png">
+<link rel="icon" type="image/png" sizes="32x32" href="pokedex-favicon-32.png">
+<meta name="apple-mobile-web-app-title" content="Pokédex">
 <title>Pokédex // Trainer Terminal</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -80,7 +84,7 @@
     font-feature-settings: 'ss01' 1;
     overflow-x: hidden;
     /* Prevent double-tap zoom on iOS */
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
   }
 
   /* iOS Safari: inputs/buttons under 16px trigger auto-zoom — prevent it */
@@ -92,7 +96,9 @@
     input[type="text"],
     input[type="email"],
     input[type="password"],
-    input[type="search"] {
+    input[type="search"],
+    input[type="number"],
+    textarea, select {
       font-size: 16px !important;
     }
   }
@@ -113,7 +119,7 @@
      ============================================================ */
   .device {
     position: relative;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     max-width: 1280px;
     margin: 24px auto;
     padding: 28px 32px 26px;
@@ -913,6 +919,8 @@
   .pvw-num { font-family: 'JetBrains Mono', monospace; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .pvw-up { color: var(--accent-green); }
   .pvw-down { color: #FF7B86; }
+  .dex-entry-price.pvw-up { color: var(--accent-green); }
+  .dex-entry-price.pvw-down { color: #FF7B86; }
   .pvw-tabs { display: flex; gap: 8px; margin: 14px 0 6px; }
   .pvw-tabs button, .pvw-more {
     min-height: 44px;
@@ -958,7 +966,7 @@
   .gc-wrap { display: flex; gap: 8px; height: 170px; padding: 6px 6px 6px 0; }
   .gc-y { position: relative; width: 46px; flex-shrink: 0; }
   .gc-y span { position: absolute; right: 0; transform: translateY(-50%); font-family: 'JetBrains Mono', monospace; font-size: 10px; color: #A3ABBB; }
-  .gc-plot { position: relative; flex: 1; min-width: 0; touch-action: pan-y; cursor: crosshair; outline-offset: 6px; }
+  .gc-plot { position: relative; flex: 1; min-width: 0; touch-action: pan-y pinch-zoom; cursor: crosshair; outline-offset: 6px; }
   .gc-plot svg { width: 100%; height: 100%; display: block; overflow: visible; }
   .gc-cross { display: none; position: absolute; top: 0; bottom: 0; width: 1px; background: #5C6478; pointer-events: none; }
   .gc-dot { display: none; position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; box-shadow: 0 0 0 2px var(--screen-bg-card); pointer-events: none; }
@@ -2297,6 +2305,21 @@
     .tab-bar { padding: 4px 8px; }
     .tab { font-size: 12px; padding: 8px 4px; letter-spacing: 0.5px; }
     .tab-key { display: none; }
+    /* Always within thumb reach, instead of below 1,025 cards */
+    .tab-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 60;
+      background: #101217;
+      padding-bottom: calc(4px + env(safe-area-inset-bottom));
+    }
+    .tab { min-height: 44px; }
+    .screen-content { padding-bottom: 76px; }
+    .toast { bottom: 76px; }
+    .recent-list { max-height: none; overflow: visible; padding-right: 0; }
+    .filter-panel.open { max-height: 1100px; }
 
     /* ---- 3 columns exactly ---- */
     .dex-grid {
@@ -2558,6 +2581,7 @@
       </div>
       <div class="tab-bar" id="tabBar" style="display:none;">
         <button class="tab active" data-view="dex"><span class="tab-key">A</span>DEX</button>
+        <button class="tab" data-view="recent"><span class="tab-key">C</span>RECENT</button>
         <button class="tab" data-view="stats"><span class="tab-key">B</span>ANALYTICS</button>
       </div>
     </div>
@@ -2699,6 +2723,16 @@ let genFilter = "all";
 let collectedFilter = "all";
 let langFilter = "all";
 let setFilter = "all";
+const DEX_SORTS = {
+  dex:   { label: "Pokédex number" },
+  value: { label: "Highest value",  by: c => hasMarket(c) ? Number(c.nmPrices.market) : null, show: v => fmtMoney(v) },
+  added: { label: "Newest added",   by: c => c.addedAt || null, show: v => formatStamp(v) },
+  paid:  { label: "Most paid",      by: c => c.collected && hasPrice(c) ? Number(c.price) : null, show: v => fmtMoney(v) },
+  gain:  { label: "Biggest gain",   by: c => c.collected && hasPrice(c) && hasMarket(c) ? Math.round((c.nmPrices.market - c.price) * 100) / 100 : null, show: v => fmtGain(v) },
+  name:  { label: "Name A–Z" },
+};
+const DEX_SORT_KEY = "pokedex_v2:dexSort";
+let dexSort = (() => { try { const v = JSON.parse(localStorage.getItem("pokedex_v2:dexSort")); return ["value", "added", "paid", "gain", "name"].includes(v) ? v : "dex"; } catch { return "dex"; } })();
 let filtersOpen = false;
 
 // ============================================================================
@@ -3063,7 +3097,7 @@ async function runSync({ load = false, keepalive = false }) {
 }
 
 function syncErrorText() {
-  if (syncError?.code === "signin") return "Not saved to cloud: sign in again";
+  if (syncError?.code === "signin" && navigator.onLine !== false) return "Not saved to cloud: sign in again";
   if (syncError?.status === 401 || syncError?.status === 403) return "Not saved: Firebase refused access. Check your database rules";
   if (syncError?.status) return `Not saved to cloud (error ${syncError.status}). Will retry`;
   return "Not saved to cloud: no connection. Kept on this device";
@@ -3874,7 +3908,7 @@ function gainKey(e) {
 }
 
 // ----- DEX VIEW -----
-function renderDex(el) {
+function dexEntries() {
   const filtered = roster.map(r => ({...r, ...(collection[r.id] || {})})).filter(c => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -3893,6 +3927,36 @@ function renderDex(el) {
     if (setFilter !== "all" && (c.setName || "") !== setFilter) return false;
     return true;
   });
+  if (dexSort === "name") filtered.sort((a, b) => a.name.localeCompare(b.name));
+  const by = DEX_SORTS[dexSort].by;
+  if (by) {
+    // Highest first; cards without that number go last, in Pokédex order
+    filtered.forEach(c => { c.sortValue = by(c); });
+    filtered.sort((a, b) => (b.sortValue ?? -Infinity) - (a.sortValue ?? -Infinity) || a.id - b.id);
+  }
+  return filtered;
+}
+
+function renderDexResults() {
+  const filtered = dexEntries();
+  return filtered.length === 0 ? `
+      <div class="lcd-empty">
+        <div class="lcd-empty-icon">— No Entries —</div>
+        <div class="lcd-empty-line">No Pokémon match your search.</div>
+        <div class="lcd-empty-sub">Try a different filter or clear search.</div>
+      </div>
+    ` : `
+      <div class="dex-grid">
+        ${filtered.map(c => renderDexEntry(c)).join('')}
+      </div>
+    `;
+}
+
+let _searchTimer = null;
+function renderDex(el) {
+  clearTimeout(_searchTimer);
+  // A background update mustn't interrupt typing
+  const typing = document.activeElement?.id === "searchInput" ? document.activeElement.selectionStart : null;
 
   el.innerHTML = `
     <div class="dex-controls">
@@ -3909,7 +3973,7 @@ function renderDex(el) {
       </button>
     </div>
 
-    ${activeFilterCount() > 0 && !filtersOpen ? `
+    ${(activeFilterCount() > 0 || dexSort !== "dex") && !filtersOpen ? `
       <div class="active-filter-bar">
         ${renderActiveFilterPills()}
         <button class="clear-all-btn" onclick="clearAllFilters()">Clear all</button>
@@ -3917,6 +3981,13 @@ function renderDex(el) {
     ` : ''}
 
     <div class="filter-panel ${filtersOpen ? 'open' : ''}">
+        <div class="filter-group">
+          <div class="filter-group-label">Sort by</div>
+          <div class="filter-chips">
+            ${Object.entries(DEX_SORTS).map(([k, v]) => `<button class="chip ${dexSort === k ? 'active' : ''}" onclick="setDexSort('${k}')">${v.label}</button>`).join('')}
+          </div>
+        </div>
+
         <div class="filter-group">
           <div class="filter-group-label">Collection</div>
           <div class="filter-chips">
@@ -3973,39 +4044,32 @@ function renderDex(el) {
         </div>
 
         <div style="display:flex; justify-content:flex-end; padding-top:10px; border-top:1px solid var(--screen-border); margin-top:6px;">
-          <button class="clear-all-btn" onclick="clearAllFilters()" style="${activeFilterCount() === 0 ? 'opacity:0.35; cursor:default;' : ''}">Clear all filters</button>
+          <button class="clear-all-btn" onclick="clearAllFilters()" style="${activeFilterCount() === 0 && dexSort === "dex" ? 'opacity:0.35; cursor:default;' : ''}">Clear all filters</button>
         </div>
       </div>
 
-    ${filtered.length === 0 ? `
-      <div class="lcd-empty">
-        <div class="lcd-empty-icon">— No Entries —</div>
-        <div class="lcd-empty-line">No Pokémon match your search.</div>
-        <div class="lcd-empty-sub">Try a different filter or clear search.</div>
-      </div>
-    ` : `
-      <div class="dex-grid">
-        ${filtered.map(c => renderDexEntry(c)).join('')}
-      </div>
-    `}
+    <div id="dexResults">${renderDexResults()}</div>
   `;
 
   measureDexCard();
 
-  // Wire up search input (preserve focus + cursor)
+  // While typing, only the results change, shortly after the last key
   const search = document.getElementById("searchInput");
-  if (search) {
-    search.addEventListener("input", (e) => {
-      const cursorPos = e.target.selectionStart;
-      searchQuery = e.target.value;
-      renderDex(el);
-      const newSearch = document.getElementById("searchInput");
-      if (newSearch) {
-        newSearch.focus();
-        newSearch.setSelectionRange(cursorPos, cursorPos);
-      }
-    });
+  if (typing !== null) {
+    search.focus({ preventScroll: true });
+    search.setSelectionRange(typing, typing);
   }
+  search.addEventListener("input", () => {
+    searchQuery = search.value;
+    document.getElementById("searchClear").classList.toggle("visible", !!searchQuery);
+    clearTimeout(_searchTimer);
+    _searchTimer = setTimeout(() => {
+      const results = document.getElementById("dexResults");
+      if (!results) return;
+      results.innerHTML = renderDexResults();
+      measureDexCard();
+    }, 120);
+  });
 }
 
 // Grid art is under 100px wide, so load the 200px TCGPlayer image instead of
@@ -4060,7 +4124,8 @@ function renderDexEntry(c) {
         <div class="dex-entry-name">${c.name}</div>
         <div class="dex-entry-sub">
           <span>Gen ${c.generation}</span>
-          ${c.collected && hasPrice(c) ? `<span class="dex-entry-price">$${Math.round(c.price)}</span>` :
+          ${DEX_SORTS[dexSort].show ? (c.sortValue !== null && c.sortValue !== undefined ? `<span class="dex-entry-price ${dexSort === "gain" ? gainClass(c.sortValue) : ""}">${DEX_SORTS[dexSort].show(c.sortValue)}</span>` : '<span class="lcd-faint">—</span>') :
+            c.collected && hasPrice(c) ? `<span class="dex-entry-price">$${Math.round(c.price)}</span>` :
             (c.nmPrices?.market ? `<span class="dex-entry-price">$${c.nmPrices.market}</span>` : '<span class="lcd-faint">—</span>')}
         </div>
       </div>
@@ -4070,15 +4135,13 @@ function renderDexEntry(c) {
 
 // ----- RECENT VIEW -----
 function renderRecent(el) {
-  const recent = Object.entries(collection)
-    .filter(([_, c]) => c.collected || c.cardLink)
-    .map(([id, c]) => {
-      const r = roster.find(x => x.id === parseInt(id));
-      return r ? { ...r, ...c } : null;
-    })
-    .filter(Boolean)
+  const recent = roster
+    .filter(r => collection[r.id]?.collected || collection[r.id]?.cardLink)
+    .map(r => ({ ...r, ...collection[r.id] }))
     .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
     .slice(0, 50);
+  // Older versions of the app lost the date a card was added
+  const firstUndated = recent.findIndex(c => !c.addedAt);
 
   el.innerHTML = `
     <div class="sys-bar">
@@ -4100,7 +4163,8 @@ function renderRecent(el) {
       </div>
     ` : `
       <div class="recent-list">
-        ${recent.map(c => `
+        ${recent.map((c, i) => `
+          ${i === firstUndated ? `<div class="dialog-section-label">No date saved</div>` : ""}
           <div class="recent-row" onclick="openCardDetail(${c.id})">
             <img class="recent-img" src="${c.imageUrl || spriteUrl(c.id)}" alt="${c.name}" onerror="this.src='${spriteUrl(c.id)}'">
             <div class="recent-meta">
@@ -4134,7 +4198,12 @@ function formatStamp(ts) {
 // ============================================================================
 // INTERACTIONS
 // ============================================================================
-function setView(v) { currentView = v; render(); }
+function setView(v) {
+  const moved = v !== currentView;
+  currentView = v;
+  render();
+  if (moved) window.scrollTo(0, 0); // each tab starts at its top
+}
 function clearSearch() {
   searchQuery = "";
   render();
@@ -4148,6 +4217,7 @@ function setGenFilter(g) { genFilter = g; render(); scheduleFilterClose(); }
 function setCollectedFilter(f) { collectedFilter = f; render(); scheduleFilterClose(); }
 function setLangFilter(l) { langFilter = l; render(); scheduleFilterClose(); }
 function setSetFilter(s) { setFilter = s; render(); scheduleFilterClose(); }
+function setDexSort(s) { dexSort = DEX_SORTS[s] ? s : "dex"; saveLocal(DEX_SORT_KEY, dexSort); render(); scheduleFilterClose(); }
 function toggleFilters() { clearTimeout(_filterTimer); filtersOpen = !filtersOpen; render(); }
 
 function activeFilterCount() {
@@ -4161,6 +4231,12 @@ function activeFilterCount() {
 
 function renderActiveFilterPills() {
   const pills = [];
+  if (dexSort !== "dex") {
+    pills.push(`<button class="active-pill" onclick="setDexSort('dex')" title="Back to Pokédex order">
+      <span class="ap-label">Sort: ${DEX_SORTS[dexSort].label}</span>
+      <span class="ap-x">✕</span>
+    </button>`);
+  }
   // Collection pill
   if (collectedFilter !== "all") {
     const labels = {
@@ -4206,6 +4282,8 @@ function clearAllFilters() {
   genFilter = "all";
   langFilter = "all";
   setFilter = "all";
+  dexSort = "dex";
+  saveLocal(DEX_SORT_KEY, dexSort);
   render();
 }
 
@@ -4216,12 +4294,15 @@ function setupTabs() {
 }
 
 function setupSwipe() {
-  const ORDER = ["dex", "stats"];
+  const ORDER = ["dex", "recent", "stats"];
   let startX = null;
   let startY = null;
 
   document.addEventListener("touchstart", (e) => {
+    startX = null;
     if (document.querySelector(".modal-overlay")) return;
+    // Two fingers, or moving around while zoomed in, is not a tab swipe
+    if (e.touches.length > 1 || (window.visualViewport && visualViewport.scale > 1.05)) return;
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
   }, { passive: true });
@@ -4246,7 +4327,7 @@ function setupKeyboard() {
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
     if (e.key === "1" || e.key.toLowerCase() === "a") setView("dex");
     else if (e.key === "2" || e.key.toLowerCase() === "b") setView("stats");
-    else if (e.key === "3") setView("stats");
+    else if (e.key === "3" || e.key.toLowerCase() === "c") setView("recent");
     else if (e.key === "/") {
       e.preventDefault();
       setView("dex");
@@ -4261,11 +4342,11 @@ function setupKeyboard() {
       if (k === "a") setView("dex");
       else if (k === "b") setView("stats");
       else if (k === "left" || k === "up") {
-        const order = ["dex", "stats"];
+        const order = ["dex", "recent", "stats"];
         const i = order.indexOf(currentView);
         setView(order[(i - 1 + order.length) % order.length]);
       } else if (k === "right" || k === "down") {
-        const order = ["dex", "stats"];
+        const order = ["dex", "recent", "stats"];
         const i = order.indexOf(currentView);
         setView(order[(i + 1) % order.length]);
       }
@@ -5066,6 +5147,7 @@ async function authSignOut() {
   clearTimeout(_syncTimer);
   clearTimeout(_syncRetryTimer);
   await _fbAuth.signOut();
+  try { localStorage.removeItem(SIGNED_IN_KEY); } catch {}
   CURRENT_USER_ID = null;
   syncError = null;
   renderSyncStatus();
@@ -5085,9 +5167,27 @@ function updateSignOutBtn(user) {
   }
 }
 
+// Without a connection the sign-in check can stall. If this device is already signed
+// in, show its saved copy; signing in properly later picks up from there.
+const SIGNED_IN_KEY = "pokedex_v2:signedIn";
+function openSavedCopyIfOffline() {
+  const uid = loadLocal(SIGNED_IN_KEY);
+  if (navigator.onLine !== false || !uid || window._appBooted) return;
+  CURRENT_USER_ID = uid;
+  window._appBooted = true;
+  authHideLogin();
+  boot();
+}
+
 async function startWithAuth() {
+  setTimeout(openSavedCopyIfOffline, 2500);
   const authAvailable = initFirebaseAuth();
   if (!authAvailable) {
+    if (navigator.onLine === false && loadLocal(SIGNED_IN_KEY)) {
+      openSavedCopyIfOffline();
+      window.addEventListener("online", () => location.reload(), { once: true }); // sign-in code never loaded
+      return;
+    }
     // Config missing — show error on login screen instead of silently booting
     authSetError("⚠ Firebase config not set. Fill in FIREBASE_AUTH_API_KEY in the source.");
     console.error("Firebase auth unavailable — check FIREBASE_AUTH_API_KEY, FIREBASE_AUTH_DOMAIN_VAL, FIREBASE_PROJECT_ID constants.");
@@ -5108,12 +5208,17 @@ async function startWithAuth() {
   // Then listen for auth state — fires immediately if already signed in
   _fbAuth.onAuthStateChanged(async (user) => {
     if (user) {
+      const sameUser = CURRENT_USER_ID === user.uid;
       CURRENT_USER_ID = user.uid;
+      saveLocal(SIGNED_IN_KEY, user.uid);
       updateSignOutBtn(user);
       authHideLogin();
       if (!window._appBooted) {
         window._appBooted = true;
         await boot();
+      } else if (sameUser) {
+        // The saved copy is already open; just catch up
+        syncNow({ load: true }).then(result => { if (result === "ok") syncMarketPrices(); });
       } else {
         // Signed back in or switched accounts — load that account's copy, then sync
         syncError = null;
@@ -5125,9 +5230,15 @@ async function startWithAuth() {
         });
       }
     } else {
+      try { localStorage.removeItem(SIGNED_IN_KEY); } catch {}
       authShowLogin();
     }
   });
+}
+
+// Keep a copy of the app on the device so it opens without a connection
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(e => console.warn("Offline copy unavailable:", e.message));
 }
 
 // Boot the device — now gated behind auth
